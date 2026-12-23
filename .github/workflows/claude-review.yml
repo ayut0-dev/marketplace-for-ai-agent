@@ -1,8 +1,10 @@
 name: Claude Code Review (reusable)
 
 # Independent, advisory pull-request review, shared by every repo that adopts
-# the workflow plugin. Callers own the trigger gate (who may comment
-# `@claude review`); see plugins/workflow/skills/adopt/templates/dot-github/.
+# the workflow plugin. Callers own the triggers; this file re-checks who may
+# start a review: a `@claude review` comment, or a same-repo, non-draft PR
+# from an owner, member or collaborator.
+# See plugins/workflow/skills/adopt/templates/dot-github/.
 #
 # Runs as a SEPARATE Claude Code session under a bot identity, so it can catch
 # what the author's self-review rationalised past. ADVISORY: never gates merges;
@@ -20,7 +22,7 @@ on:
   workflow_call:
     inputs:
       workflow-ref:
-        description: Ref of Ayut0/marketplace-for-ai-agent to read the review skill from. Match the ref in the caller's `uses:` line.
+        description: Ref of ayut0-dev/marketplace-for-ai-agent to read the review skill from. Match the ref in the caller's `uses:` line.
         type: string
         default: main
     secrets:
@@ -38,24 +40,33 @@ jobs:
   review:
     name: Review
     if: >-
-      github.event_name == 'issue_comment' &&
-      github.event.issue.pull_request &&
-      contains(github.event.comment.body, '@claude review') &&
-      (github.event.comment.author_association == 'OWNER' ||
-       github.event.comment.author_association == 'MEMBER' ||
-       github.event.comment.author_association == 'COLLABORATOR')
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       contains(github.event.comment.body, '@claude review') &&
+       (github.event.comment.author_association == 'OWNER' ||
+        github.event.comment.author_association == 'MEMBER' ||
+        github.event.comment.author_association == 'COLLABORATOR')) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       !github.event.pull_request.draft &&
+       (github.event.pull_request.author_association == 'OWNER' ||
+        github.event.pull_request.author_association == 'MEMBER' ||
+        github.event.pull_request.author_association == 'COLLABORATOR'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # SAFETY 2 — the caller repo at its default branch (issue_comment's ref).
+      # SAFETY 2 — the caller repo at its default branch (issue_comment's ref)
+      # or the PR's base commit (pull_request), never the PR head.
       - name: Checkout caller (base ref)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
 
       # The shared review methodology, outside the caller's tree.
       - name: Checkout shared workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Ayut0/marketplace-for-ai-agent
+          repository: ayut0-dev/marketplace-for-ai-agent
           ref: ${{ inputs.workflow-ref }}
           path: .agent-workflow
 
@@ -65,7 +76,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: "https://github.com/anthropics/claude-code.git"
           plugins: "code-review@claude-code-plugins"
-          prompt: "/code-review:code-review https://github.com/${{ github.repository }}/pull/${{ github.event.issue.number }} --comment"
+          prompt: "/code-review:code-review https://github.com/${{ github.repository }}/pull/${{ github.event.issue.number || github.event.pull_request.number }} --comment"
           # --allowedTools is REQUIRED (the action ignores a plugin command's
           # allowed-tools frontmatter). Broad Bash is safe only because the
           # runner holds trusted base trees and the token cannot push.
